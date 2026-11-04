@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>คลังรูปและวีดิโอ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#f5f6f3;--ink:#1c2a2e;--mute:#66767a;--line:#d9dedb;--accent:#0e7c86;--card:#fff}
+  @media (prefers-color-scheme:dark){:root{--bg:#121a1c;--ink:#e8eeee;--mute:#8fa1a5;--line:#2a393c;--accent:#4cc3cd;--card:#1a2528}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans Thai",system-ui,sans-serif;line-height:1.6}
+  main{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+  h1{font-size:1.8rem;margin:0 0 4px}
+  .sub{color:var(--mute);margin:0 0 24px}
+  #drop{border:2px dashed var(--line);border-radius:12px;padding:32px 16px;text-align:center;background:var(--card);cursor:pointer;transition:border-color .15s}
+  #drop.over,#drop:focus-visible{border-color:var(--accent);outline:none}
+  #drop strong{color:var(--accent)}
+  #status{min-height:1.6em;margin:12px 0 0;color:var(--mute);font-size:.95rem}
+  #status.err{color:#c0392b}
+  .bar{display:flex;gap:8px;margin:28px 0 16px}
+  .bar button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 16px;border-radius:999px;cursor:pointer}
+  .bar button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+  .item{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--line);border:0;padding:0;cursor:pointer}
+  .item img,.item video{width:100%;height:100%;object-fit:cover;display:block}
+  .badge{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;font-size:.8rem;padding:2px 10px;border-radius:999px}
+  .item:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  #empty{color:var(--mute);text-align:center;padding:48px 0}
+  dialog{border:0;padding:0;background:transparent;max-width:95vw;max-height:95vh}
+  dialog::backdrop{background:rgba(0,0,0,.85)}
+  dialog img,dialog video{max-width:95vw;max-height:88vh;display:block;border-radius:8px}
+  dialog form{text-align:right}
+  dialog button{font:inherit;margin-bottom:8px;border:0;background:#fff;color:#000;padding:4px 16px;border-radius:999px;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+  <h1>คลังรูปและวีดิโอ</h1>
+  <p class="sub">อัพโหลดไฟล์แล้วดูย้อนหลังได้ทุกเมื่อ (รูปและวีดิโอ ไม่เกิน 1 GB ต่อไฟล์)</p>
+
+  <div id="drop" tabindex="0" role="button" aria-label="เลือกไฟล์เพื่ออัพโหลด">
+    ลากไฟล์มาวางที่นี่ หรือ <strong>เลือกไฟล์</strong>
+    <input id="file" type="file" accept="image/*,video/*" multiple hidden>
+  </div>
+  <p id="status" role="status"></p>
+
+  <div class="bar" role="group" aria-label="กรองประเภทไฟล์">
+    <button data-f="all" aria-pressed="true">ทั้งหมด</button>
+    <button data-f="image" aria-pressed="false">รูปภาพ</button>
+    <button data-f="video" aria-pressed="false">วีดิโอ</button>
+  </div>
+
+  <div id="grid"></div>
+  <p id="empty" hidden>ยังไม่มีไฟล์ ลองอัพโหลดไฟล์แรกได้เลย</p>
+</main>
+
+<dialog id="viewer">
+  <form method="dialog"><button>ปิด</button></form>
+  <div id="viewerBody"></div>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.1.0/dist/tus.min.js"></script>
+<script src="config.js"></script>
+<script>
+const { SUPABASE_URL, SUPABASE_ANON_KEY, BUCKET } = window.APP_CONFIG;
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const FOLDER = "uploads";
+const MAX = 1024 * 1024 * 1024; // 1 GB
+
+const $ = s => document.querySelector(s);
+const drop = $("#drop"), fileInput = $("#file"), statusEl = $("#status");
+const grid = $("#grid"), empty = $("#empty"), viewer = $("#viewer"), viewerBody = $("#viewerBody");
+let items = [], filter = "all";
+
+function say(msg, err = false) { statusEl.textContent = msg; statusEl.className = err ? "err" : ""; }
+
+function kind(name, mime) {
+  if (mime) return mime.startsWith("video/") ? "video" : "image";
+  return /\.(mp4|webm|mov|m4v|ogv)$/i.test(name) ? "video" : "image";
+}
+
+async function load() {
+  const { data, error } = await db.storage.from(BUCKET).list(FOLDER, {
+    limit: 200, sortBy: { column: "created_at", order: "desc" },
+  });
+  if (error) return say("โหลดรายการไม่สำเร็จ: " + error.message, true);
+  items = (data || []).filter(f => f.name !== ".emptyFolderPlaceholder").map(f => ({
+    name: f.name,
+    type: kind(f.name, f.metadata && f.metadata.mimetype),
+    url: db.storage.from(BUCKET).getPublicUrl(`${FOLDER}/${f.name}`).data.publicUrl,
+  }));
+  render();
+}
+
+function render() {
+  const list = items.filter(i => filter === "all" || i.type === filter);
+  grid.innerHTML = "";
+  empty.hidden = list.length > 0;
+  for (const it of list) {
+    const b = document.createElement("button");
+    b.className = "item";
+    b.setAttribute("aria-label", "เปิดดู " + it.name);
+    b.innerHTML = it.type === "video"
+      ? `<video src="${it.url}#t=0.1" preload="metadata" muted></video><span class="badge">วีดิโอ</span>`
+      : `<img src="${it.url}" loading="lazy" alt="">`;
+    b.onclick = () => open(it);
+    grid.appendChild(b);
+  }
+}
+
+function open(it) {
+  viewerBody.innerHTML = it.type === "video"
+    ? `<video src="${it.url}" controls autoplay playsinline></video>`
+    : `<img src="${it.url}" alt="">`;
+  viewer.showModal();
+}
+viewer.addEventListener("close", () => viewerBody.innerHTML = "");
+viewer.addEventListener("click", e => { if (e.target === viewer) viewer.close(); });
+
+// อัพโหลดแบบ resumable (TUS) รองรับไฟล์ใหญ่ และต่อจากเดิมได้ถ้าเน็ตหลุด
+function resumableUpload(file, path, onProgress) {
+  return new Promise((resolve, reject) => {
+    const projectId = new URL(SUPABASE_URL).hostname.split(".")[0];
+    const up = new tus.Upload(file, {
+      endpoint: `https://${projectId}.storage.supabase.co/storage/v1/upload/resumable`,
+      headers: { authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      retryDelays: [0, 3000, 5000, 10000, 20000],
+      chunkSize: 6 * 1024 * 1024, // Supabase กำหนดให้ใช้ 6 MB
+      metadata: { bucketName: BUCKET, objectName: path, contentType: file.type, cacheControl: "3600" },
+      onError: reject,
+      onProgress: (sent, total) => onProgress(Math.floor(sent / total * 100)),
+      onSuccess: resolve,
+    });
+    up.findPreviousUploads().then(prev => { if (prev.length) up.resumeFromPreviousUpload(prev[0]); up.start(); });
+  });
+}
+
+async function upload(files) {
+  const list = [...files];
+  let ok = 0;
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    if (!/^(image|video)\//.test(f.type)) { say(`ข้าม ${f.name}: รองรับเฉพาะรูปและวีดิโอ`, true); continue; }
+    if (f.size > MAX) { say(`ข้าม ${f.name}: ไฟล์เกิน 1 GB`, true); continue; }
+    say(`กำลังอัพโหลด ${i + 1}/${list.length}: ${f.name}`);
+    const ext = (f.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const path = `${FOLDER}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    try {
+      await resumableUpload(f, path, pct => say(`กำลังอัพโหลด ${i + 1}/${list.length}: ${f.name} (${pct}%)`));
+      ok++;
+    } catch (err) {
+      say(`อัพโหลด ${f.name} ไม่สำเร็จ: ${err.message || err}`, true);
+    }
+  }
+  if (ok) say(`อัพโหลดสำเร็จ ${ok} ไฟล์`);
+  fileInput.value = "";
+  load();
+}
+
+drop.onclick = () => fileInput.click();
+drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } };
+fileInput.onchange = () => fileInput.files.length && upload(fileInput.files);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); };
+
+document.querySelectorAll(".bar button").forEach(b => b.onclick = () => {
+  filter = b.dataset.f;
+  document.querySelectorAll(".bar button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  render();
+});
+
+load();
+</script>
+</body>
+</html>
