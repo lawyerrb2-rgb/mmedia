@@ -23,17 +23,23 @@
   .bar{display:flex;gap:8px;margin:28px 0 16px}
   .bar button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 16px;border-radius:999px;cursor:pointer}
   .bar button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
-  #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
-  .item{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--line);border:0;padding:0;cursor:pointer}
+  #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+  .item{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--line);border:0;padding:0;cursor:pointer}
   .item img,.item video{width:100%;height:100%;object-fit:cover;display:block}
-  .badge{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;font-size:.8rem;padding:2px 10px;border-radius:999px}
+  .badge{position:absolute;left:5px;bottom:5px;background:rgba(0,0,0,.65);color:#fff;font-size:.7rem;padding:0 8px;border-radius:999px}
   .item:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
   #empty{color:var(--mute);text-align:center;padding:48px 0}
-  dialog{border:0;padding:0;background:transparent;max-width:95vw;max-height:95vh}
-  dialog::backdrop{background:rgba(0,0,0,.85)}
-  dialog img,dialog video{max-width:95vw;max-height:88vh;display:block;border-radius:8px}
-  dialog form{text-align:right}
-  dialog button{font:inherit;margin-bottom:8px;border:0;background:#fff;color:#000;padding:4px 16px;border-radius:999px;cursor:pointer}
+  dialog{border:0;padding:0;margin:0;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;background:#000;color:#fff;overflow:hidden}
+  dialog::backdrop{background:#000}
+  #viewerBody{position:absolute;inset:0;touch-action:pan-y}
+  #viewerBody img,#viewerBody video{width:100%;height:100%;object-fit:contain;display:block;user-select:none;-webkit-user-drag:none}
+  .vbtn{position:absolute;z-index:2;border:0;background:rgba(255,255,255,.2);color:#fff;border-radius:999px;cursor:pointer;width:44px;height:44px;font-size:1.6rem;line-height:1}
+  .vbtn:focus-visible{outline:3px solid #fff}
+  .vclose{top:12px;right:12px}.vprev,.vnext{top:50%;transform:translateY(-50%)}.vprev{left:12px}.vnext{right:12px}
+  #vCount{position:absolute;z-index:2;top:20px;left:16px;font-size:.9rem;background:rgba(0,0,0,.55);padding:2px 12px;border-radius:999px}
+  .slide-l{animation:sl .25s ease-out}.slide-r{animation:sr .25s ease-out}
+  @keyframes sl{from{transform:translateX(60px);opacity:0}}
+  @keyframes sr{from{transform:translateX(-60px);opacity:0}}
 </style>
 </head>
 <body>
@@ -57,8 +63,11 @@
   <p id="empty" hidden>ยังไม่มีไฟล์ ลองอัพโหลดไฟล์แรกได้เลย</p>
 </main>
 
-<dialog id="viewer">
-  <form method="dialog"><button>ปิด</button></form>
+<dialog id="viewer" aria-label="ดูไฟล์">
+  <button class="vbtn vclose" id="vClose" aria-label="ปิด">✕</button>
+  <button class="vbtn vprev" id="vPrev" aria-label="ก่อนหน้า">‹</button>
+  <button class="vbtn vnext" id="vNext" aria-label="ถัดไป">›</button>
+  <div id="vCount"></div>
   <div id="viewerBody"></div>
 </dialog>
 
@@ -74,7 +83,7 @@ const MAX = 1024 * 1024 * 1024; // 1 GB
 const $ = s => document.querySelector(s);
 const drop = $("#drop"), fileInput = $("#file"), statusEl = $("#status");
 const grid = $("#grid"), empty = $("#empty"), viewer = $("#viewer"), viewerBody = $("#viewerBody");
-let items = [], filter = "all";
+let items = [], shown = [], filter = "all", idx = 0;
 
 function say(msg, err = false) { statusEl.textContent = msg; statusEl.className = err ? "err" : ""; }
 
@@ -97,7 +106,7 @@ async function load() {
 }
 
 function render() {
-  const list = items.filter(i => filter === "all" || i.type === filter);
+  const list = shown = items.filter(i => filter === "all" || i.type === filter);
   grid.innerHTML = "";
   empty.hidden = list.length > 0;
   for (const it of list) {
@@ -113,13 +122,49 @@ function render() {
 }
 
 function open(it) {
+  idx = shown.indexOf(it);
+  viewer.showModal();
+  show(0);
+}
+
+function show(dir) {
+  const it = shown[idx];
   viewerBody.innerHTML = it.type === "video"
     ? `<video src="${it.url}" controls autoplay playsinline></video>`
-    : `<img src="${it.url}" alt="">`;
-  viewer.showModal();
+    : `<img src="${it.url}" alt="" draggable="false">`;
+  viewerBody.className = dir > 0 ? "slide-l" : dir < 0 ? "slide-r" : "";
+  $("#vCount").textContent = `${idx + 1} / ${shown.length}`;
+  $("#vPrev").hidden = idx === 0;
+  $("#vNext").hidden = idx === shown.length - 1;
+  for (const n of [idx - 1, idx + 1]) {           // โหลดรูปข้างเคียงไว้ล่วงหน้า
+    if (shown[n] && shown[n].type === "image") new Image().src = shown[n].url;
+  }
 }
+
+function go(d) {
+  const n = idx + d;
+  if (n < 0 || n >= shown.length) return;
+  idx = n;
+  show(d);
+}
+
+$("#vClose").onclick = () => viewer.close();
+$("#vPrev").onclick = () => go(-1);
+$("#vNext").onclick = () => go(1);
 viewer.addEventListener("close", () => viewerBody.innerHTML = "");
-viewer.addEventListener("click", e => { if (e.target === viewer) viewer.close(); });
+viewer.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft") go(-1);
+  if (e.key === "ArrowRight") go(1);
+});
+
+// สไลด์ด้วยนิ้ว (หรือลากเมาส์) ซ้าย/ขวา
+let sx = 0, sy = 0;
+viewerBody.addEventListener("pointerdown", e => { sx = e.clientX; sy = e.clientY; });
+viewerBody.addEventListener("pointerup", e => {
+  const dx = e.clientX - sx, dy = e.clientY - sy;
+  const onVideoBar = shown[idx].type === "video" && sy > window.innerHeight * 0.8; // กันชนกับแถบเลื่อนวีดิโอ
+  if (!onVideoBar && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+});
 
 // อัพโหลดแบบ resumable (TUS) รองรับไฟล์ใหญ่ และต่อจากเดิมได้ถ้าเน็ตหลุด
 function resumableUpload(file, path, onProgress) {
